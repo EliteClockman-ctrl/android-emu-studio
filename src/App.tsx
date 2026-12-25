@@ -1,0 +1,76 @@
+import { useEffect } from 'react';
+import { AlertCircle } from 'lucide-react';
+import { TitleBar } from './components/TitleBar';
+import { EnvironmentCard } from './components/EnvironmentCard';
+import { AvdConfigurator } from './components/AvdConfigurator';
+import { RemoteAdbPanel } from './components/RemoteAdbPanel';
+import { BootDashboard } from './components/BootDashboard';
+import { useEmulatorStore } from './stores/useEmulatorStore';
+import {
+  apiGetVmState,
+  isTauriRuntime,
+  subscribeVmEvents,
+} from './lib/tauriBridge';
+
+export default function App() {
+  const mode = useEmulatorStore((s) => s.mode);
+  const errorBanner = useEmulatorStore((s) => s.errorBanner);
+  const refreshAdbClient = useEmulatorStore((s) => s.refreshAdbClient);
+  const refreshEnvironment = useEmulatorStore((s) => s.refreshEnvironment);
+  const applyVmState = useEmulatorStore((s) => s.applyVmState);
+  const appendLog = useEmulatorStore((s) => s.appendLog);
+
+  useEffect(() => {
+    const currentMode = useEmulatorStore.getState().mode;
+    if (currentMode === 'remote') {
+      void refreshAdbClient();
+    } else {
+      void refreshEnvironment();
+    }
+
+    let cleanup: (() => void) | undefined;
+    void subscribeVmEvents(
+      (state) => applyVmState(state),
+      (log) => appendLog(log.stream, log.line)
+    ).then((fn) => {
+      cleanup = fn;
+    });
+
+    if (isTauriRuntime()) {
+      void apiGetVmState().then(applyVmState).catch(() => {});
+    }
+
+    return () => {
+      if (cleanup) cleanup();
+    };
+  }, [appendLog, applyVmState, refreshAdbClient, refreshEnvironment]);
+
+  return (
+    <div className="flex h-full w-full flex-col overflow-hidden bg-[#09090b] text-zinc-100">
+      <TitleBar />
+
+      {errorBanner && (
+        <div className="mx-4 mt-3 flex items-center gap-2 rounded-xl bg-rose-500/15 px-3 py-2 text-xs text-rose-300 ring-1 ring-rose-500/30">
+          <AlertCircle className="h-4 w-4 shrink-0" />
+          <span className="break-all">{errorBanner}</span>
+        </div>
+      )}
+
+      <main className="grid min-h-0 flex-1 grid-cols-12 gap-4 overflow-hidden p-4">
+        <div className="col-span-5 flex min-h-0 flex-col gap-4 overflow-y-auto pr-1">
+          {mode === 'remote' ? (
+            <RemoteAdbPanel />
+          ) : (
+            <>
+              <EnvironmentCard />
+              <AvdConfigurator />
+            </>
+          )}
+        </div>
+        <div className="col-span-7 min-h-0">
+          <BootDashboard />
+        </div>
+      </main>
+    </div>
+  );
+}
