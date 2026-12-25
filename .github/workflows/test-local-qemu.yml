@@ -12,130 +12,47 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Enable KVM access
+      - name: Enable KVM group perms
         run: |
-          if [ -e /dev/kvm ]; then
-            sudo chmod 666 /dev/kvm || true
-            ls -la /dev/kvm
-          else
-            echo "::warning::/dev/kvm not found on this runner"
-          fi
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -la /dev/kvm
 
-      - name: Setup Android SDK & Create Headless AVD
-        env:
-          ANDROID_HOME: /usr/local/lib/android/sdk
+      - name: Boot QEMU2 Headless & Run Smoke Test
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: default
+          profile: pixel
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          disable-animations: true
+          script: |
+            set -euo pipefail
+            echo "=== Verifying ADB & boot state ==="
+            test "$(adb get-state | tr -d '\r')" = "device"
+            test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = "1"
+
+            echo "=== Collecting boot report ==="
+            {
+              echo "serial=$(adb devices | awk 'NR==2{print $1}')"
+              echo "ro.build.version.release=$(adb shell getprop ro.build.version.release | tr -d '\r')"
+              echo "ro.build.version.sdk=$(adb shell getprop ro.build.version.sdk | tr -d '\r')"
+              echo "ro.product.model=$(adb shell getprop ro.product.model | tr -d '\r')"
+              echo "ro.product.cpu.abi=$(adb shell getprop ro.product.cpu.abi | tr -d '\r')"
+              echo "wm.size=$(adb shell wm size | tr -d '\r')"
+            } | tee boot-report.log
+
+            echo "=== Capturing first boot screenshot ==="
+            adb exec-out screencap -p > android-first-boot.png
+            test -s android-first-boot.png
+            ls -lh android-first-boot.png
+
+      - name: Verify clean QEMU shutdown
+        if: always()
         run: |
-          SDK_MANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          AVD_MANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager"
-
-          echo "Using sdkmanager: $SDK_MANAGER"
-          yes | "$SDK_MANAGER" --licenses > /dev/null
-          "$SDK_MANAGER" "platform-tools" "emulator" "system-images;android-34;default;x86_64"
-
-          echo "no" | "$AVD_MANAGER" create avd \
-            --force \
-            --name ci_headless_avd \
-            --package "system-images;android-34;default;x86_64" \
-            --device "pixel"
-
-      - name: Boot QEMU2 Headless, Verify ADB, Capture Screencap & Clean Shutdown
-        env:
-          ANDROID_HOME: /usr/local/lib/android/sdk
-        run: |
-          set -euo pipefail
-          ADB="$ANDROID_HOME/platform-tools/adb"
-          EMULATOR="$ANDROID_HOME/emulator/emulator"
-          SERIAL="emulator-5554"
-
-          "$ADB" start-server
-
-          echo "=== Launching headless emulator ==="
-          "$EMULATOR" -avd ci_headless_avd \
-            -port 5554 \
-            -no-window \
-            -no-audio \
-            -no-boot-anim \
-            -gpu swiftshader_indirect \
-            -no-snapshot-save \
-            > emulator-boot.log 2>&1 &
-          EMU_PID=$!
-          echo "Emulator PID: $EMU_PID"
-
-          cleanup() {
-            echo "=== Performing clean shutdown ==="
-            "$ADB" -s "$SERIAL" emu kill || true
-            for i in $(seq 1 20); do
-              if ! kill -0 "$EMU_PID" 2>/dev/null; then
-                echo "Emulator exited cleanly after ${i}s"
-                break
-              fi
-              sleep 1
-            done
-            if kill -0 "$EMU_PID" 2>/dev/null; then
-              echo "Fallback: kill -TERM $EMU_PID"
-              kill -TERM "$EMU_PID" || true
-              sleep 3
-            fi
-            if kill -0 "$EMU_PID" 2>/dev/null; then
-              echo "Fallback: kill -9 $EMU_PID"
-              kill -9 "$EMU_PID" || true
-            fi
-            echo "Remaining qemu-system processes:"
-            pgrep -af qemu-system || echo "None (clean)"
-          }
-          trap cleanup EXIT
-
-          echo "=== Waiting for ADB device online (timeout 180s) ==="
-          ADB_ONLINE=0
-          for i in $(seq 1 90); do
-            STATE="$("$ADB" -s "$SERIAL" get-state 2>/dev/null || true)"
-            if [ "$STATE" = "device" ]; then
-              echo "ADB online at attempt $i"
-              ADB_ONLINE=1
-              break
-            fi
-            if ! kill -0 "$EMU_PID" 2>/dev/null; then
-              echo "::error::Emulator exited prematurely"
-              tail -n 50 emulator-boot.log || true
-              exit 1
-            fi
-            sleep 2
-          done
-          if [ "$ADB_ONLINE" -ne 1 ]; then
-            echo "::error::Timed out waiting for ADB device"
-            exit 1
-          fi
-
-          echo "=== Waiting for sys.boot_completed = 1 (timeout 180s) ==="
-          BOOT_DONE=0
-          for i in $(seq 1 90); do
-            COMPLETED="$("$ADB" -s "$SERIAL" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
-            if [ "$COMPLETED" = "1" ]; then
-              echo "Android boot completed at attempt $i"
-              BOOT_DONE=1
-              break
-            fi
-            sleep 2
-          done
-          if [ "$BOOT_DONE" -ne 1 ]; then
-            echo "::error::Timed out waiting for sys.boot_completed = 1"
-            exit 1
-          fi
-
-          echo "=== Collecting boot report ==="
-          {
-            echo "serial=$SERIAL"
-            echo "ro.build.version.release=$("$ADB" -s "$SERIAL" shell getprop ro.build.version.release | tr -d '\r')"
-            echo "ro.build.version.sdk=$("$ADB" -s "$SERIAL" shell getprop ro.build.version.sdk | tr -d '\r')"
-            echo "ro.product.model=$("$ADB" -s "$SERIAL" shell getprop ro.product.model | tr -d '\r')"
-            echo "ro.product.cpu.abi=$("$ADB" -s "$SERIAL" shell getprop ro.product.cpu.abi | tr -d '\r')"
-            echo "wm.size=$("$ADB" -s "$SERIAL" shell wm size | tr -d '\r')"
-          } | tee boot-report.log
-
-          echo "=== Capturing first boot screenshot ==="
-          "$ADB" -s "$SERIAL" exec-out screencap -p > android-first-boot.png
-          test -s android-first-boot.png
-          ls -lh android-first-boot.png
+          pgrep -af qemu-system || echo "No lingering qemu-system processes"
 
       - name: Upload QEMU2 test artifacts
         if: always()
@@ -144,5 +61,4 @@ jobs:
           name: qemu2-headless-test-artifacts
           path: |
             boot-report.log
-            emulator-boot.log
             android-first-boot.png
