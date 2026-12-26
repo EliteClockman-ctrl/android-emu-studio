@@ -19,6 +19,11 @@ jobs:
           sudo udevadm trigger --name-match=kvm
           ls -la /dev/kvm
 
+      - name: Prepare smoke test script
+        run: |
+          sed -i 's/\r$//' scripts/ci-qemu-smoke.sh
+          chmod +x scripts/ci-qemu-smoke.sh
+
       - name: Boot QEMU2 Headless & Run Smoke Test
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -28,26 +33,7 @@ jobs:
           profile: pixel
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           disable-animations: true
-          script: |
-            set -eu
-            echo "=== Verifying ADB & boot state ==="
-            test "$(adb get-state | tr -d '\r')" = "device"
-            test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = "1"
-
-            echo "=== Collecting boot report ==="
-            {
-              echo "serial=$(adb devices | awk 'NR==2{print $1}')"
-              echo "ro.build.version.release=$(adb shell getprop ro.build.version.release | tr -d '\r')"
-              echo "ro.build.version.sdk=$(adb shell getprop ro.build.version.sdk | tr -d '\r')"
-              echo "ro.product.model=$(adb shell getprop ro.product.model | tr -d '\r')"
-              echo "ro.product.cpu.abi=$(adb shell getprop ro.product.cpu.abi | tr -d '\r')"
-              echo "wm.size=$(adb shell wm size | tr -d '\r')"
-            } | tee boot-report.log
-
-            echo "=== Capturing first boot screenshot ==="
-            adb exec-out screencap -p > android-first-boot.png
-            test -s android-first-boot.png
-            ls -lh android-first-boot.png
+          script: bash scripts/ci-qemu-smoke.sh
 
       - name: Verify clean QEMU shutdown
         if: always()
