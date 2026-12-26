@@ -65,40 +65,50 @@ pub fn tv_abi() -> &'static str {
     }
 }
 
-pub fn image_sysdir_rel(image_mode: &str) -> (&'static str, &'static str) {
+pub fn normalize_api_level(api_level: Option<&str>, mode: &str) -> String {
+    if mode == "android_tv" || mode == "google_tv" {
+        return "34".to_string();
+    }
+    match api_level.map(|s| s.trim()) {
+        Some("34") => "34".to_string(),
+        Some("35") => "35".to_string(),
+        Some("36") => "36".to_string(),
+        Some("37.2") => "37.2".to_string(),
+        _ => "37.2".to_string(),
+    }
+}
+
+pub fn api_marketing_name(api_level: &str) -> &'static str {
+    match api_level {
+        "37.2" => "Android 17",
+        "36" => "Android 16",
+        "35" => "Android 15",
+        _ => "Android 14",
+    }
+}
+
+pub fn image_sysdir_rel(image_mode: &str, api_level: &str) -> (String, &'static str) {
+    let api = normalize_api_level(Some(api_level), image_mode);
     match image_mode {
-        "root" => (
-            if host_arch() == "aarch64" {
-                "system-images/android-34/google_apis/arm64-v8a"
-            } else {
-                "system-images/android-34/google_apis/x86_64"
-            },
-            android_abi(),
-        ),
-        "android_tv" => (
-            if host_arch() == "aarch64" {
-                "system-images/android-34/android-tv/arm64-v8a"
-            } else {
-                "system-images/android-34/android-tv/x86"
-            },
-            tv_abi(),
-        ),
-        "google_tv" => (
-            if host_arch() == "aarch64" {
-                "system-images/android-34/google-tv/arm64-v8a"
-            } else {
-                "system-images/android-34/google-tv/x86"
-            },
-            tv_abi(),
-        ),
-        _ => (
-            if host_arch() == "aarch64" {
-                "system-images/android-34/google_apis_playstore/arm64-v8a"
-            } else {
-                "system-images/android-34/google_apis_playstore/x86_64"
-            },
-            android_abi(),
-        ),
+        "root" => {
+            let abi = android_abi();
+            (format!("system-images/android-{}/google_apis/{}", api, abi), abi)
+        }
+        "android_tv" => {
+            let abi = tv_abi();
+            (format!("system-images/android-{}/android-tv/{}", api, abi), abi)
+        }
+        "google_tv" => {
+            let abi = tv_abi();
+            (format!("system-images/android-{}/google-tv/{}", api, abi), abi)
+        }
+        _ => {
+            let abi = android_abi();
+            (
+                format!("system-images/android-{}/google_apis_playstore/{}", api, abi),
+                abi,
+            )
+        }
     }
 }
 
@@ -106,6 +116,7 @@ pub fn image_sysdir_rel(image_mode: &str) -> (&'static str, &'static str) {
 #[serde(rename_all = "camelCase")]
 pub struct InstalledOsStatus {
     pub sdk_path: String,
+    pub api_level: String,
     pub platform_tools: bool,
     pub emulator: bool,
     pub playstore: bool,
@@ -179,59 +190,63 @@ fn core_emulator_spec() -> PackageSpec {
     }
 }
 
-fn system_image_spec(mode: &str) -> PackageSpec {
-    let (sysdir, abi) = image_sysdir_rel(mode);
+fn system_image_spec(mode: &str, api_level: &str) -> PackageSpec {
+    let api = normalize_api_level(Some(api_level), mode);
+    let ver_name = api_marketing_name(&api);
+    let (sysdir, abi) = image_sysdir_rel(mode, &api);
     match mode {
         "root" => PackageSpec {
-            package_id: format!("system-images;android-34;google_apis;{}", abi),
-            label: format!("Android 14 Root ({})", abi),
+            package_id: format!("system-images;android-{};google_apis;{}", api, abi),
+            label: format!("{} Root ({})", ver_name, abi),
             manifest_url: GOOGLE_APIS_SYSIMG_XML,
-            target_rel: sysdir.to_string(),
             check_rel: format!("{}/system.img", sysdir),
+            target_rel: sysdir,
         },
         "android_tv" => PackageSpec {
-            package_id: format!("system-images;android-34;android-tv;{}", abi),
+            package_id: format!("system-images;android-{};android-tv;{}", api, abi),
             label: format!("Android TV 14 ({})", abi),
             manifest_url: ANDROID_TV_SYSIMG_XML,
-            target_rel: sysdir.to_string(),
             check_rel: format!("{}/system.img", sysdir),
+            target_rel: sysdir,
         },
         "google_tv" => PackageSpec {
-            package_id: format!("system-images;android-34;google-tv;{}", abi),
+            package_id: format!("system-images;android-{};google-tv;{}", api, abi),
             label: format!("Google TV 14 ({})", abi),
             manifest_url: GOOGLE_TV_SYSIMG_XML,
-            target_rel: sysdir.to_string(),
             check_rel: format!("{}/system.img", sysdir),
+            target_rel: sysdir,
         },
         _ => PackageSpec {
-            package_id: format!("system-images;android-34;google_apis_playstore;{}", abi),
-            label: format!("Android 14 + CH Play ({})", abi),
+            package_id: format!("system-images;android-{};google_apis_playstore;{}", api, abi),
+            label: format!("{} + CH Play ({})", ver_name, abi),
             manifest_url: PLAYSTORE_SYSIMG_XML,
-            target_rel: sysdir.to_string(),
             check_rel: format!("{}/system.img", sysdir),
+            target_rel: sysdir,
         },
     }
 }
 
-fn packages_for_mode(mode: &str) -> Vec<PackageSpec> {
+fn packages_for_mode(mode: &str, api_level: &str) -> Vec<PackageSpec> {
     if mode == "platform_tools" {
         vec![core_platform_tools_spec()]
     } else {
         vec![
             core_platform_tools_spec(),
             core_emulator_spec(),
-            system_image_spec(mode),
+            system_image_spec(mode, api_level),
         ]
     }
 }
 
-fn mode_label(mode: &str) -> &'static str {
+fn mode_label(mode: &str, api_level: &str) -> String {
+    let api = normalize_api_level(Some(api_level), mode);
+    let ver_name = api_marketing_name(&api);
     match mode {
-        "platform_tools" => "ADB rời (Platform-Tools)",
-        "root" => "Android 14 Root",
-        "android_tv" => "Android TV 14",
-        "google_tv" => "Google TV 14",
-        _ => "Android 14 + CH Play",
+        "platform_tools" => "ADB rời (Platform-Tools)".to_string(),
+        "root" => format!("{} Root", ver_name),
+        "android_tv" => "Android TV 14".to_string(),
+        "google_tv" => "Google TV 14".to_string(),
+        _ => format!("{} + CH Play", ver_name),
     }
 }
 
@@ -275,15 +290,17 @@ fn file_exists(root: &Path, rel: &str) -> bool {
     p.is_file()
 }
 
-pub fn inspect_installed_os(custom_sdk: Option<&str>) -> InstalledOsStatus {
+pub fn inspect_installed_os(custom_sdk: Option<&str>, api_level: Option<&str>) -> InstalledOsStatus {
     let sdk = default_sdk_dir(custom_sdk);
-    let play_rel = format!("{}/system.img", image_sysdir_rel("playstore").0);
-    let root_rel = format!("{}/system.img", image_sysdir_rel("root").0);
-    let atv_rel = format!("{}/system.img", image_sysdir_rel("android_tv").0);
-    let gtv_rel = format!("{}/system.img", image_sysdir_rel("google_tv").0);
+    let api = normalize_api_level(api_level, "playstore");
+    let play_rel = format!("{}/system.img", image_sysdir_rel("playstore", &api).0);
+    let root_rel = format!("{}/system.img", image_sysdir_rel("root", &api).0);
+    let atv_rel = format!("{}/system.img", image_sysdir_rel("android_tv", "34").0);
+    let gtv_rel = format!("{}/system.img", image_sysdir_rel("google_tv", "34").0);
 
     InstalledOsStatus {
         sdk_path: sdk.to_string_lossy().to_string(),
+        api_level: api,
         platform_tools: file_exists(&sdk, &format!("platform-tools/adb{}", EXE_SUFFIX)),
         emulator: file_exists(&sdk, &format!("emulator/emulator{}", EXE_SUFFIX)),
         playstore: file_exists(&sdk, &play_rel),
@@ -847,6 +864,7 @@ pub async fn start_sdk_install(
     app: AppHandle,
     state: SharedInstallerState,
     mode: String,
+    api_level: Option<String>,
     custom_sdk: Option<String>,
 ) -> Result<(), String> {
     if state.running.swap(true, Ordering::SeqCst) {
@@ -860,9 +878,19 @@ pub async fn start_sdk_install(
     tokio::spawn(async move {
         let sdk_dir = default_sdk_dir(custom_sdk.as_deref());
         let sdk_path_str = sdk_dir.to_string_lossy().to_string();
-        let label = mode_label(&mode);
+        let api = normalize_api_level(api_level.as_deref(), &mode);
+        let label = mode_label(&mode, &api);
 
-        let res = run_install_pipeline(&app_bg, &state_bg, &mode, label, &sdk_dir, &sdk_path_str).await;
+        let res = run_install_pipeline(
+            &app_bg,
+            &state_bg,
+            &mode,
+            &api,
+            &label,
+            &sdk_dir,
+            &sdk_path_str,
+        )
+        .await;
 
         state_bg.running.store(false, Ordering::SeqCst);
         match res {
@@ -918,11 +946,12 @@ async fn run_install_pipeline(
     app: &AppHandle,
     state: &SharedInstallerState,
     mode: &str,
+    api_level: &str,
     label: &str,
     sdk_dir: &Path,
     sdk_path_str: &str,
 ) -> Result<(), String> {
-    let all_specs = packages_for_mode(mode);
+    let all_specs = packages_for_mode(mode, api_level);
     let needed: Vec<PackageSpec> = all_specs
         .into_iter()
         .filter(|s| !file_exists(sdk_dir, &s.check_rel))

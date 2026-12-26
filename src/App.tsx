@@ -9,6 +9,7 @@ import { useEmulatorStore } from './stores/useEmulatorStore';
 import {
   apiGetVmState,
   isTauriRuntime,
+  subscribeScreenFrame,
   subscribeSdkProgress,
   subscribeVmEvents,
 } from './lib/tauriBridge';
@@ -20,6 +21,7 @@ export default function App() {
   const refreshEnvironment = useEmulatorStore((s) => s.refreshEnvironment);
   const refreshInstalledOs = useEmulatorStore((s) => s.refreshInstalledOs);
   const applyVmState = useEmulatorStore((s) => s.applyVmState);
+  const applyScreenFrame = useEmulatorStore((s) => s.applyScreenFrame);
   const applySdkProgress = useEmulatorStore((s) => s.applySdkProgress);
   const appendLog = useEmulatorStore((s) => s.appendLog);
 
@@ -32,16 +34,24 @@ export default function App() {
     }
     void refreshInstalledOs();
 
+    let cancelled = false;
     let cleanupVm: (() => void) | undefined;
     let cleanupSdk: (() => void) | undefined;
+    let cleanupScreen: (() => void) | undefined;
     void subscribeVmEvents(
       (state) => applyVmState(state),
       (log) => appendLog(log.stream, log.line)
     ).then((fn) => {
-      cleanupVm = fn;
+      if (cancelled) fn();
+      else cleanupVm = fn;
     });
     void subscribeSdkProgress((p) => applySdkProgress(p)).then((fn) => {
-      cleanupSdk = fn;
+      if (cancelled) fn();
+      else cleanupSdk = fn;
+    });
+    void subscribeScreenFrame((frame) => applyScreenFrame(frame)).then((fn) => {
+      if (cancelled) fn();
+      else cleanupScreen = fn;
     });
 
     if (isTauriRuntime()) {
@@ -49,11 +59,14 @@ export default function App() {
     }
 
     return () => {
+      cancelled = true;
       if (cleanupVm) cleanupVm();
       if (cleanupSdk) cleanupSdk();
+      if (cleanupScreen) cleanupScreen();
     };
   }, [
     appendLog,
+    applyScreenFrame,
     applySdkProgress,
     applyVmState,
     refreshAdbClient,

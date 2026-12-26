@@ -107,11 +107,39 @@ impl VmRuntime {
 
 pub type SharedVmRuntime = Arc<Mutex<VmRuntime>>;
 
+pub fn active_adb_and_serial(rt: &VmRuntime) -> Result<(PathBuf, String), String> {
+    if rt.status != VmStatus::Online {
+        return Err("Thiết bị chưa sẵn sàng (VM/ADB chưa Online).".to_string());
+    }
+    if rt.mode == "remote" {
+        let adb = rt
+            .adb_path
+            .clone()
+            .or_else(|| resolve_adb_binary(None))
+            .ok_or_else(|| "Không tìm thấy adb.exe cho kết nối Remote ADB.".to_string())?;
+        let serial = rt
+            .remote_target
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| "Thiếu địa chỉ Remote ADB.".to_string())?;
+        Ok((adb, serial))
+    } else {
+        let adb = rt
+            .adb_path
+            .clone()
+            .or_else(|| rt.sdk_path.as_deref().and_then(adb_binary))
+            .or_else(|| resolve_adb_binary(None))
+            .ok_or_else(|| "Không tìm thấy adb.exe trong Android SDK.".to_string())?;
+        let serial = format!("emulator-{}", rt.port);
+        Ok((adb, serial))
+    }
+}
+
 fn emit_state(app: &AppHandle, payload: &VmStatePayload) {
     let _ = app.emit("vm-state", payload);
 }
 
-fn emit_log(app: &AppHandle, stream: &str, line: impl Into<String>) {
+pub fn emit_log(app: &AppHandle, stream: &str, line: impl Into<String>) {
     let _ = app.emit(
         "vm-log",
         VmLogPayload {
@@ -172,7 +200,21 @@ pub async fn start_vm_headless(
     gpu_mode: String,
     cold_boot: bool,
     port: u16,
+    headless: Option<bool>,
+    disable_audio: Option<bool>,
+    boost_animations: Option<bool>,
 ) -> Result<VmStatePayload, String> {
+    let use_headless = headless.unwrap_or(true);
+    let use_disable_audio = disable_audio.unwrap_or(true);
+    let use_boost_animations = boost_animations.unwrap_or(true);
+
+    let effective_gpu_mode =
+        if cfg!(target_os = "windows") && use_headless && gpu_mode == "auto" {
+            "angle_indirect".to_string()
+        } else {
+            gpu_mode
+        };
+
     {
         let rt = runtime.lock().await;
         if !matches!(rt.status, VmStatus::Stopped | VmStatus::Error) {
@@ -201,7 +243,17 @@ pub async fn start_vm_headless(
         rt.sdk_path = Some(sdk_dir.clone());
         rt.telemetry = None;
         rt.cancel_requested = false;
-        rt.detail = format!("Đang khởi chạy {} ở chế độ headless (port {})...", avd_name, port);
+        rt.detail = if use_headless {
+            format!(
+                "Đang khởi chạy {} ở chế độ headless (port {}, gpu {})...",
+                avd_name, port, effective_gpu_mode
+            )
+        } else {
+            format!(
+                "Đang khởi chạy {} ở chế độ cửa sổ GPU gốc (port {}, gpu {})...",
+                avd_name, port, effective_gpu_mode
+            )
+        };
         emit_state(&app, &rt.to_payload());
     }
 
@@ -209,11 +261,13 @@ pub async fn start_vm_headless(
         &app,
         "system",
         format!(
-            "Spawning headless QEMU2: {} -avd {} -no-window -gpu {} -port {}",
+            "Spawning QEMU2: {} -avd {}{} -gpu {} -port {}{}",
             emulator_exe.display(),
             avd_name,
-            gpu_mode,
-            port
+            if use_headless { " -no-window" } else { " (native window)" },
+            effective_gpu_mode,
+            port,
+            if use_disable_audio { " -no-audio" } else { "" }
         ),
     );
 
@@ -223,13 +277,25 @@ pub async fn start_vm_headless(
         &avd_name,
         "-port",
         &port.to_string(),
-        "-no-window",
         "-no-boot-anim",
         "-accel",
         "on",
         "-gpu",
-        &gpu_mode,
+        &effective_gpu_mode,
+        "-no-metrics",
+        "-camera-back",
+        "none",
+        "-camera-front",
+        "none",
+        "-dns-server",
+        "1.1.1.1,8.8.8.8",
     ]);
+    if use_headless {
+        cmd.arg("-no-window");
+    }
+    if use_disable_audio {
+        cmd.arg("-no-audio");
+    }
     if cold_boot {
         cmd.arg("-no-snapshot-load");
     }
@@ -261,7 +327,10 @@ pub async fn start_vm_headless(
         tokio::spawn(async move {
             let mut reader = BufReader::new(stdout).lines();
             while let Ok(Some(line)) = reader.next_line().await {
-                if !line.trim().is_empty() {
+                if !line.trim().is_empty()
+                    && !line.contains("queryConfigs: Host EGL config")
+                    && !line.contains("was not added")
+                {
                     emit_log(&app_clone, "stdout", line);
                 }
             }
@@ -274,7 +343,10 @@ pub async fn start_vm_headless(
         tokio::spawn(async move {
             let mut reader = BufReader::new(stderr).lines();
             while let Ok(Some(line)) = reader.next_line().await {
-                if !line.trim().is_empty() {
+                if !line.trim().is_empty()
+                    && !line.contains("queryConfigs: Host EGL config")
+                    && !line.contains("was not added")
+                {
                     emit_log(&app_clone, "stderr", line);
                 }
             }
@@ -311,7 +383,7 @@ pub async fn start_vm_headless(
     let serial_poll = serial.clone();
     tokio::spawn(async move {
         let start_time = Instant::now();
-        let timeout = Duration::from_secs(120);
+        let timeout = Duration::from_secs(180);
         let mut adb_online = false;
 
         loop {
@@ -329,7 +401,7 @@ pub async fn start_vm_headless(
             if start_time.elapsed() > timeout {
                 let mut rt = rt_poll.lock().await;
                 rt.status = VmStatus::Error;
-                rt.detail = "Hết thời gian chờ boot (120s). Thử đổi GPU sang swiftshader_indirect hoặc bật Cold Boot.".to_string();
+                rt.detail = "Hết thời gian chờ boot (180s). Thử đổi GPU sang swiftshader_indirect hoặc bật Cold Boot.".to_string();
                 emit_state(&app_poll, &rt.to_payload());
                 emit_log(&app_poll, "stderr", rt.detail.clone());
                 return;
@@ -366,6 +438,24 @@ pub async fn start_vm_headless(
                 .flatten();
 
                 if boot_done.as_deref() == Some("1") {
+                    if use_boost_animations {
+                        let adb_bin_anim = adb_poll.clone();
+                        let ser_anim = serial_poll.clone();
+                        let _ = tokio::task::spawn_blocking(move || {
+                            run_adb_blocking(
+                                &adb_bin_anim,
+                                &[
+                                    "-s",
+                                    &ser_anim,
+                                    "shell",
+                                    "settings put global window_animation_scale 0.5; settings put global transition_animation_scale 0.5; settings put global animator_duration_scale 0.5",
+                                ],
+                            )
+                        })
+                        .await;
+                        emit_log(&app_poll, "system", "Đã áp dụng tăng tốc hiệu ứng Android (0.5x).");
+                    }
+
                     let elapsed = (start_time.elapsed().as_secs_f32() * 10.0).round() / 10.0;
                     let adb_bin3 = adb_poll.clone();
                     let ser3 = serial_poll.clone();
@@ -378,7 +468,11 @@ pub async fn start_vm_headless(
                     let mut rt = rt_poll.lock().await;
                     if !rt.cancel_requested {
                         rt.status = VmStatus::Online;
-                        rt.detail = format!("Android đã sẵn sàng sau {}s (Headless + ADB Online)", elapsed);
+                        rt.detail = if use_headless {
+                            format!("Android đã sẵn sàng sau {}s (Headless + ADB Online)", elapsed)
+                        } else {
+                            format!("Android đã sẵn sàng sau {}s (Native GPU Window + ADB Online)", elapsed)
+                        };
                         rt.telemetry = telemetry;
                         emit_state(&app_poll, &rt.to_payload());
                         emit_log(&app_poll, "system", rt.detail.clone());
@@ -394,7 +488,7 @@ pub async fn start_vm_headless(
 }
 
 pub fn force_kill_tree_blocking(sdk_path: Option<PathBuf>, port: u16, pid: Option<u32>) {
-    // 1. Graceful shutdown via ADB so userdata-qemu.img flushes cleanly
+    // 1. Graceful shutdown via ADB so userdata-qemu.img & Quick Boot snapshot flush cleanly
     if let Some(sdk) = sdk_path {
         if let Some(adb) = adb_binary(&sdk) {
             let serial = format!("emulator-{}", port);
@@ -402,15 +496,38 @@ pub fn force_kill_tree_blocking(sdk_path: Option<PathBuf>, port: u16, pid: Optio
         }
     }
 
-    // 2. Kill process tree (emulator.exe + qemu-system-x86_64.exe) if still alive
+    // 2. Poll up to 8s for graceful exit before force-killing process tree
     if let Some(target_pid) = pid {
         #[cfg(target_os = "windows")]
         {
-            std::thread::sleep(Duration::from_millis(800));
-            let mut kill_cmd = Command::new("taskkill");
-            kill_cmd.args(["/PID", &target_pid.to_string(), "/T", "/F"]);
-            apply_no_window(&mut kill_cmd);
-            let _ = kill_cmd.output();
+            let pid_str = target_pid.to_string();
+            let filter = format!("PID eq {}", pid_str);
+            let mut exited = false;
+            for _ in 0..32 {
+                let mut check_cmd = Command::new("tasklist");
+                check_cmd.args(["/FI", &filter, "/NH"]);
+                apply_no_window(&mut check_cmd);
+                if let Ok(out) = check_cmd.output() {
+                    let stdout = String::from_utf8_lossy(&out.stdout);
+                    let still_running = stdout.lines().any(|line| {
+                        let cols: Vec<&str> = line.split_whitespace().collect();
+                        cols.get(1) == Some(&pid_str.as_str())
+                    });
+                    if !still_running {
+                        exited = true;
+                        break;
+                    }
+                } else {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            if !exited {
+                let mut kill_cmd = Command::new("taskkill");
+                kill_cmd.args(["/PID", &pid_str, "/T", "/F"]);
+                apply_no_window(&mut kill_cmd);
+                let _ = kill_cmd.output();
+            }
         }
         #[cfg(not(target_os = "windows"))]
         {

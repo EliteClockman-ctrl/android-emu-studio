@@ -4,10 +4,12 @@ import type { UnlistenFn } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import type {
   AdbClientReport,
+  AndroidApiLevel,
   AvdConfig,
   EnvironmentReport,
   InstalledOsStatus,
   OsImageMode,
+  ScreenFramePayload,
   SdkProgressPayload,
   VmStatePayload,
 } from '../types/emulator';
@@ -115,6 +117,9 @@ export async function apiStartVm(params: {
   gpuMode: string;
   coldBoot: boolean;
   port: number;
+  headless?: boolean;
+  disableAudio?: boolean;
+  boostAnimations?: boolean;
 }): Promise<VmStatePayload> {
   return invoke<VmStatePayload>('start_vm', {
     avdName: params.avdName,
@@ -122,6 +127,9 @@ export async function apiStartVm(params: {
     gpuMode: params.gpuMode,
     coldBoot: params.coldBoot,
     port: params.port,
+    headless: params.headless ?? true,
+    disableAudio: params.disableAudio ?? true,
+    boostAnimations: params.boostAnimations ?? true,
   });
 }
 
@@ -130,11 +138,13 @@ export async function apiStopVm(): Promise<VmStatePayload> {
 }
 
 export async function apiGetInstalledOs(
-  customSdk?: string
+  customSdk?: string,
+  apiLevel?: AndroidApiLevel
 ): Promise<InstalledOsStatus> {
   if (!isTauriRuntime()) {
     return {
       sdkPath: 'D:\\Android\\Sdk',
+      apiLevel: apiLevel ?? '37.2',
       platformTools: false,
       emulator: false,
       playstore: false,
@@ -145,20 +155,23 @@ export async function apiGetInstalledOs(
   }
   return invoke<InstalledOsStatus>('get_installed_os', {
     customSdk: customSdk?.trim() ? customSdk.trim() : null,
+    apiLevel: apiLevel ?? '37.2',
   });
 }
 
 export async function apiInstallAndroidOs(params: {
   mode: OsImageMode;
+  apiLevel?: AndroidApiLevel;
   customSdk?: string;
 }): Promise<void> {
   if (!isTauriRuntime()) {
     throw new Error(
-      'Đang chạy preview trình duyệt (`npm run dev`). Hãy mở app Tauri desktop (.exe) để tải hệ điều hành Android 14.'
+      'Đang chạy preview trình duyệt (`npm run dev`). Hãy mở app Tauri desktop (.exe) để tải hệ điều hành Android.'
     );
   }
   return invoke<void>('install_android_os', {
     mode: params.mode,
+    apiLevel: params.apiLevel ?? '37.2',
     customSdk: params.customSdk?.trim() ? params.customSdk.trim() : null,
   });
 }
@@ -171,6 +184,7 @@ export async function apiCancelAndroidOsInstall(): Promise<void> {
 export async function apiCreateAvd(params: {
   avdName: string;
   imageMode: Exclude<OsImageMode, 'platform_tools'>;
+  apiLevel?: AndroidApiLevel;
   customSdk?: string;
 }): Promise<AvdConfig> {
   if (!isTauriRuntime()) {
@@ -179,8 +193,92 @@ export async function apiCreateAvd(params: {
   return invoke<AvdConfig>('create_avd', {
     avdName: params.avdName,
     imageMode: params.imageMode,
+    apiLevel: params.apiLevel ?? '37.2',
     customSdk: params.customSdk?.trim() ? params.customSdk.trim() : null,
   });
+}
+
+export async function apiStartScreenStream(params?: {
+  fps?: number;
+  maxWidth?: number;
+  quality?: number;
+}): Promise<void> {
+  if (!isTauriRuntime()) return;
+  return invoke<void>('start_screen_stream', {
+    fps: params?.fps ?? null,
+    maxWidth: params?.maxWidth ?? null,
+    quality: params?.quality ?? null,
+  });
+}
+
+export async function apiStopScreenStream(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  return invoke<void>('stop_screen_stream', {});
+}
+
+export async function apiCaptureScreenshot(): Promise<string> {
+  if (!isTauriRuntime()) {
+    throw new Error(
+      'Đang chạy preview trình duyệt (`npm run dev`). Chụp màn hình cần app Tauri desktop (.exe).'
+    );
+  }
+  return invoke<string>('capture_screenshot', {});
+}
+
+export async function apiSendTap(x: number, y: number): Promise<void> {
+  if (!isTauriRuntime()) return;
+  return invoke<void>('send_tap', { x, y });
+}
+
+export async function apiSendSwipe(params: {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  durationMs: number;
+}): Promise<void> {
+  if (!isTauriRuntime()) return;
+  return invoke<void>('send_swipe', {
+    x1: params.x1,
+    y1: params.y1,
+    x2: params.x2,
+    y2: params.y2,
+    durationMs: params.durationMs,
+  });
+}
+
+export async function apiSendKeyevent(keycode: number): Promise<void> {
+  if (!isTauriRuntime()) return;
+  return invoke<void>('send_keyevent', { keycode });
+}
+
+export async function apiSendText(text: string): Promise<void> {
+  if (!isTauriRuntime()) return;
+  return invoke<void>('send_text', { text });
+}
+
+export async function apiSetScreenRotation(landscape: boolean): Promise<void> {
+  if (!isTauriRuntime()) return;
+  return invoke<void>('set_screen_rotation', { landscape });
+}
+
+export async function apiInstallApk(apkPath: string): Promise<string> {
+  if (!isTauriRuntime()) {
+    throw new Error(
+      'Đang chạy preview trình duyệt (`npm run dev`). Cài APK cần app Tauri desktop (.exe).'
+    );
+  }
+  return invoke<string>('install_apk', { apkPath });
+}
+
+export async function subscribeScreenFrame(
+  onFrame: (payload: ScreenFramePayload) => void
+): Promise<() => void> {
+  if (!isTauriRuntime()) return () => {};
+  const unlisten = await listen<ScreenFramePayload>('screen-frame', (e) =>
+    onFrame(e.payload)
+  );
+  return () => unlisten();
 }
 
 export async function subscribeSdkProgress(

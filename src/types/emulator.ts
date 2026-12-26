@@ -72,6 +72,8 @@ export interface VmLogEntry {
   line: string;
 }
 
+export type AndroidApiLevel = '37.2' | '36' | '35' | '34';
+
 export type OsImageMode =
   | 'platform_tools'
   | 'playstore'
@@ -81,6 +83,7 @@ export type OsImageMode =
 
 export interface InstalledOsStatus {
   sdkPath: string;
+  apiLevel?: string;
   platformTools: boolean;
   emulator: boolean;
   playstore: boolean;
@@ -105,4 +108,13 @@ export interface SdkProgressPayload {
   progress: number;
   speedMbps: number | null;
   sdkPath: string | null;
+}
+
+export interface ScreenFramePayload {
+  dataUrl: string;
+  width: number;
+  height: number;
+  frameMs: number;
+  timestamp: number;
+  sizeKb?: number;
 }

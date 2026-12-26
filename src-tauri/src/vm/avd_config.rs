@@ -166,6 +166,7 @@ pub fn write_avd_config(cfg: &AvdConfig) -> Result<(), String> {
 pub fn create_avd_direct(
     avd_name: &str,
     image_mode: &str,
+    api_level: Option<&str>,
     custom_sdk: Option<&str>,
 ) -> Result<AvdConfig, String> {
     let clean_name = avd_name.trim();
@@ -177,8 +178,9 @@ pub fn create_avd_direct(
         return Err("Tên AVD chỉ được chứa chữ không dấu, số, dấu gạch ngang (-) hoặc gạch dưới (_).".to_string());
     }
 
+    let api = crate::vm::sdk_installer::normalize_api_level(api_level, image_mode);
     let sdk_dir = crate::vm::sdk_installer::default_sdk_dir(custom_sdk);
-    let (sysdir_rel, abi) = crate::vm::sdk_installer::image_sysdir_rel(image_mode);
+    let (sysdir_rel, abi) = crate::vm::sdk_installer::image_sysdir_rel(image_mode, &api);
     let mut sys_img = sdk_dir.clone();
     for seg in sysdir_rel.split('/') {
         sys_img = sys_img.join(seg);
@@ -201,9 +203,10 @@ pub fn create_avd_direct(
 
     let ini_file = avd_home.join(format!("{}.ini", clean_name));
     let ini_content = format!(
-        "avd.ini.encoding=UTF-8\npath={}\npath.rel=avd/{}.avd\ntarget=android-34\n",
+        "avd.ini.encoding=UTF-8\npath={}\npath.rel=avd/{}.avd\ntarget=android-{}\n",
         avd_dir.display(),
-        clean_name
+        clean_name,
+        api
     );
     fs::write(&ini_file, ini_content)
         .map_err(|e| format!("Không ghi được file {}.ini: {}", clean_name, e))?;
@@ -225,11 +228,11 @@ abi.type={abi}\n\
 hw.cpu.arch={arch}\n\
 hw.cpu.ncore=2\n\
 hw.ramSize=2048\n\
-hw.lcd.width=1080\n\
-hw.lcd.height=2400\n\
-hw.lcd.density=420\n\
+hw.lcd.width=720\n\
+hw.lcd.height=1600\n\
+hw.lcd.density=320\n\
 hw.gpu.enabled=yes\n\
-hw.gpu.mode=auto\n\
+hw.gpu.mode=angle_indirect\n\
 hw.keyboard=yes\n\
 PlayStore.enabled={playstore}\n\
 disk.dataPartition.size=8192M\n\
@@ -250,10 +253,10 @@ image.sysdir.1={sysdir}/\n",
         avd_name: clean_name.to_string(),
         cpu_cores: 2,
         ram_mb: 2048,
-        width: 1080,
-        height: 2400,
-        density: 420,
-        gpu_mode: "auto".to_string(),
+        width: 720,
+        height: 1600,
+        density: 320,
+        gpu_mode: "angle_indirect".to_string(),
         data_partition_mb: 8192,
         fast_boot: true,
     })

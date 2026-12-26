@@ -9,13 +9,20 @@ import {
   Plus,
 } from 'lucide-react';
 import { useEmulatorStore } from '../stores/useEmulatorStore';
-import type { OsImageMode } from '../types/emulator';
+import type { AndroidApiLevel, OsImageMode } from '../types/emulator';
 
 type ImageChoice = Exclude<OsImageMode, 'platform_tools'>;
 
+const ANDROID_VERSION_OPTIONS: { value: AndroidApiLevel; label: string }[] = [
+  { value: '37.2', label: 'Android 17 (Mới nhất · API 37.2)' },
+  { value: '36', label: 'Android 16 (API 36)' },
+  { value: '35', label: 'Android 15 (API 35)' },
+  { value: '34', label: 'Android 14 (Nhẹ RAM · API 34)' },
+];
+
 const OS_IMAGE_OPTIONS: { value: ImageChoice; label: string }[] = [
-  { value: 'playstore', label: 'Android 14 + CH Play' },
-  { value: 'root', label: 'Android 14 Root (google_apis)' },
+  { value: 'playstore', label: 'Google Play (CH Play)' },
+  { value: 'root', label: 'Root (google_apis)' },
   { value: 'android_tv', label: 'Android TV 14' },
   { value: 'google_tv', label: 'Google TV 14' },
 ];
@@ -53,6 +60,8 @@ export function EnvironmentCard() {
   const envReport = useEmulatorStore((s) => s.envReport);
   const checkingEnv = useEmulatorStore((s) => s.checkingEnv);
   const customSdkPath = useEmulatorStore((s) => s.customSdkPath);
+  const selectedApiLevel = useEmulatorStore((s) => s.selectedApiLevel);
+  const setSelectedApiLevel = useEmulatorStore((s) => s.setSelectedApiLevel);
   const installedOs = useEmulatorStore((s) => s.installedOs);
   const sdkProgress = useEmulatorStore((s) => s.sdkProgress);
   const setCustomSdkPath = useEmulatorStore((s) => s.setCustomSdkPath);
@@ -147,8 +156,22 @@ export function EnvironmentCard() {
       {/* Compact OS Downloader (zero JDK / sdkmanager) */}
       <div className="mt-3 rounded-xl bg-black/35 p-3 ring-1 ring-white/10">
         <p className="mb-2 text-[11px] font-medium text-zinc-200">
-          Tải Hệ điều hành Android 14 trực tiếp từ Google (Không cần JDK)
+          Tải Hệ điều hành Android trực tiếp từ Google (Không cần JDK)
         </p>
+        <div className="mb-2">
+          <select
+            disabled={isInstalling || imageMode === 'android_tv' || imageMode === 'google_tv'}
+            value={selectedApiLevel}
+            onChange={(e) => setSelectedApiLevel(e.target.value as AndroidApiLevel)}
+            className="w-full rounded-lg bg-black/60 px-2.5 py-1.5 text-xs text-zinc-100 ring-1 ring-white/10 focus:outline-none focus:ring-emerald-500/60 disabled:opacity-50"
+          >
+            {ANDROID_VERSION_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+        </div>
         <div className="flex gap-2">
           <select
             disabled={isInstalling}
@@ -186,12 +209,23 @@ export function EnvironmentCard() {
 
         {selectedOsInstalled && !isInstalling && (
           <div className="mt-2 flex items-center justify-between gap-2 text-[11px] text-emerald-300">
-            <span>Đã có ảnh {OS_IMAGE_OPTIONS.find((o) => o.value === imageMode)?.label}</span>
+            <span>
+              Đã có ảnh {OS_IMAGE_OPTIONS.find((o) => o.value === imageMode)?.label} (API{' '}
+              {imageMode === 'android_tv' || imageMode === 'google_tv' ? '34' : selectedApiLevel})
+            </span>
             <button
               type="button"
-              onClick={() =>
-                void createAvd(`AES_${imageMode}_${(envReport?.avds.length ?? 0) + 1}`, imageMode)
-              }
+              onClick={() => {
+                const apiTag = (
+                  imageMode === 'android_tv' || imageMode === 'google_tv'
+                    ? '34'
+                    : selectedApiLevel
+                ).replace('.', '_');
+                void createAvd(
+                  `AES_A${apiTag}_${imageMode}_${(envReport?.avds.length ?? 0) + 1}`,
+                  imageMode
+                );
+              }}
               className="flex items-center gap-1 rounded-lg bg-white/10 px-2.5 py-1 text-[11px] font-medium text-zinc-100 hover:bg-white/15"
             >
               <Plus className="h-3 w-3" />

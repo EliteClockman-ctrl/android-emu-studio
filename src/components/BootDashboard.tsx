@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Play,
   Square,
@@ -10,8 +10,10 @@ import {
   Smartphone,
   PlugZap,
   Unplug,
+  SlidersHorizontal,
 } from 'lucide-react';
 import { useEmulatorStore } from '../stores/useEmulatorStore';
+import { DeviceViewport } from './DeviceViewport';
 
 const LOCAL_STEPS = [
   { id: 'starting', label: 'Khởi chạy QEMU2 Headless' },
@@ -50,14 +52,30 @@ export function BootDashboard() {
   const connectRemote = useEmulatorStore((s) => s.connectRemote);
   const disconnectRemote = useEmulatorStore((s) => s.disconnectRemote);
   const clearLogs = useEmulatorStore((s) => s.clearLogs);
+  const screenStreaming = useEmulatorStore((s) => s.screenStreaming);
+  const headless = useEmulatorStore((s) => s.headless);
 
+  const [activeTab, setActiveTab] = useState<'control' | 'screen'>('control');
+  const prevStatusRef = useRef(vmState.status);
   const logEndRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    logEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [logs.length]);
+    const prev = prevStatusRef.current;
+    prevStatusRef.current = vmState.status;
+    const canAutoSwitch = mode === 'remote' || headless;
+    if (prev !== 'online' && vmState.status === 'online' && canAutoSwitch) {
+      setActiveTab('screen');
+    }
+  }, [vmState.status, mode, headless]);
+
+  useEffect(() => {
+    if (activeTab === 'control') {
+      logEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    }
+  }, [logs.length, activeTab]);
 
   const isRemote = mode === 'remote';
+  const isOnline = vmState.status === 'online';
   const steps = isRemote ? REMOTE_STEPS : LOCAL_STEPS;
   const isStopped = vmState.status === 'stopped' || vmState.status === 'error';
   const isBusy =
@@ -68,7 +86,48 @@ export function BootDashboard() {
   const rank = STEP_RANK[vmState.status] ?? -1;
 
   return (
-    <div className="flex h-full flex-col gap-4">
+    <div className="flex h-full min-h-0 flex-col gap-3">
+      {/* Right Column Tab Switcher */}
+      <div className="flex shrink-0 items-center gap-1.5 rounded-2xl bg-[#111115] p-1 ring-1 ring-white/10">
+        <button
+          onClick={() => setActiveTab('control')}
+          className={`flex flex-1 items-center justify-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium transition ${
+            activeTab === 'control'
+              ? 'bg-white/10 text-white shadow-sm ring-1 ring-white/15'
+              : 'text-zinc-400 hover:bg-white/5 hover:text-zinc-200'
+          }`}
+        >
+          <SlidersHorizontal className="h-3.5 w-3.5" />
+          Điều khiển &amp; Log
+        </button>
+        <button
+          onClick={() => setActiveTab('screen')}
+          className={`flex flex-1 items-center justify-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium transition ${
+            activeTab === 'screen'
+              ? 'bg-emerald-500/15 text-emerald-300 shadow-sm ring-1 ring-emerald-500/35'
+              : 'text-zinc-400 hover:bg-white/5 hover:text-zinc-200'
+          }`}
+        >
+          <Smartphone className="h-3.5 w-3.5" />
+          <span>Màn hình Android (Live)</span>
+          <span
+            className={`h-2 w-2 rounded-full ${
+              isOnline && screenStreaming
+                ? 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.9)]'
+                : isOnline
+                  ? 'bg-emerald-500/70'
+                  : 'bg-zinc-600'
+            }`}
+          />
+        </button>
+      </div>
+
+      {activeTab === 'screen' ? (
+        <div className="min-h-0 flex-1">
+          <DeviceViewport />
+        </div>
+      ) : (
+        <div className="flex min-h-0 flex-1 flex-col gap-4">
       {/* Control + Pipeline */}
       <section className="rounded-2xl bg-[#111115] p-4 ring-1 ring-white/10">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -164,6 +223,13 @@ export function BootDashboard() {
             );
           })}
         </div>
+
+        {/* Native GPU Window Notice */}
+        {!isRemote && !headless && isOnline && (
+          <div className="mt-3 rounded-xl bg-sky-500/10 px-3 py-2 text-[11px] text-sky-300 ring-1 ring-sky-500/25">
+            Android đang chạy ở <strong>Cửa sổ gốc GPU (60 FPS)</strong> — không tốn CPU capture màn hình.
+          </div>
+        )}
 
         {/* Live Telemetry from real ADB */}
         {vmState.telemetry ? (
@@ -264,6 +330,8 @@ export function BootDashboard() {
           <div ref={logEndRef} />
         </div>
       </section>
+        </div>
+      )}
     </div>
   );
 }

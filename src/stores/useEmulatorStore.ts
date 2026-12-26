@@ -2,17 +2,20 @@ import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import type {
   AdbClientReport,
+  AndroidApiLevel,
   AppMode,
   AvdConfig,
   EnvironmentReport,
   InstalledOsStatus,
   OsImageMode,
+  ScreenFramePayload,
   SdkProgressPayload,
   VmLogEntry,
   VmStatePayload,
 } from '../types/emulator';
 import {
   apiCancelAndroidOsInstall,
+  apiCaptureScreenshot,
   apiCheckAdbClient,
   apiCheckEnvironment,
   apiConnectRemoteAdb,
@@ -21,8 +24,16 @@ import {
   apiGetAvdConfig,
   apiGetInstalledOs,
   apiInstallAndroidOs,
+  apiInstallApk,
   apiSaveAvdConfig,
+  apiSendKeyevent,
+  apiSendSwipe,
+  apiSendTap,
+  apiSendText,
+  apiSetScreenRotation,
+  apiStartScreenStream,
   apiStartVm,
+  apiStopScreenStream,
   apiStopVm,
   isTauriRuntime,
 } from '../lib/tauriBridge';
@@ -45,11 +56,15 @@ interface EmulatorStore {
   adbReport: AdbClientReport | null;
 
   customSdkPath: string;
+  selectedApiLevel: AndroidApiLevel;
   installedOs: InstalledOsStatus | null;
   sdkProgress: SdkProgressPayload | null;
   selectedAvd: string;
   coldBoot: boolean;
   port: number;
+  headless: boolean;
+  disableAudio: boolean;
+  boostAnimations: boolean;
   checkingEnv: boolean;
   envReport: EnvironmentReport | null;
   avdConfig: AvdConfig | null;
@@ -57,6 +72,16 @@ interface EmulatorStore {
   vmState: VmStatePayload;
   logs: VmLogEntry[];
   errorBanner: string | null;
+
+  screenFrame: ScreenFramePayload | null;
+  screenStreaming: boolean;
+  screenPausedByUser: boolean;
+  screenFps: number;
+  screenMaxWidth: number;
+  screenQuality: number;
+  screenLandscape: boolean;
+  lastScreenshotPath: string | null;
+  installingApk: boolean;
 
   setMode: (mode: AppMode) => void;
   setCustomAdbPath: (path: string) => void;
@@ -66,6 +91,7 @@ interface EmulatorStore {
   disconnectRemote: () => Promise<void>;
 
   setCustomSdkPath: (path: string) => void;
+  setSelectedApiLevel: (level: AndroidApiLevel) => void;
   refreshInstalledOs: () => Promise<void>;
   installAndroidOs: (mode: OsImageMode) => Promise<void>;
   cancelInstallAndroidOs: () => Promise<void>;
@@ -76,6 +102,9 @@ interface EmulatorStore {
   applySdkProgress: (payload: SdkProgressPayload) => void;
   setColdBoot: (val: boolean) => void;
   setPort: (port: number) => void;
+  setHeadless: (val: boolean) => void;
+  setDisableAudio: (val: boolean) => void;
+  setBoostAnimations: (val: boolean) => void;
   refreshEnvironment: () => Promise<void>;
   selectAvd: (name: string) => Promise<void>;
   updateAvdConfigDraft: (patch: Partial<AvdConfig>) => void;
@@ -86,6 +115,33 @@ interface EmulatorStore {
   applyVmState: (payload: VmStatePayload) => void;
   appendLog: (stream: string, line: string) => void;
   clearLogs: () => void;
+
+  startScreenStream: (opts?: {
+    fps?: number;
+    maxWidth?: number;
+    quality?: number;
+    isAuto?: boolean;
+  }) => Promise<void>;
+  stopScreenStream: (opts?: { isAuto?: boolean }) => Promise<void>;
+  setScreenStreamOptions: (opts: {
+    fps?: number;
+    maxWidth?: number;
+    quality?: number;
+  }) => Promise<void>;
+  tapScreen: (x: number, y: number) => Promise<void>;
+  swipeScreen: (
+    x1: number,
+    y1: number,
+    x2: number,
+    y2: number,
+    durationMs: number
+  ) => Promise<void>;
+  sendKey: (keycode: number) => Promise<void>;
+  sendText: (text: string) => Promise<void>;
+  toggleRotation: () => Promise<void>;
+  captureScreenshot: () => Promise<string | null>;
+  installApk: (apkPath: string) => Promise<string | null>;
+  applyScreenFrame: (payload: ScreenFramePayload) => void;
 }
 
 export const useEmulatorStore = create<EmulatorStore>()(
@@ -98,11 +154,15 @@ export const useEmulatorStore = create<EmulatorStore>()(
       adbReport: null,
 
       customSdkPath: '',
+      selectedApiLevel: '37.2',
       installedOs: null,
       sdkProgress: null,
       selectedAvd: '',
       coldBoot: false,
       port: 5554,
+      headless: true,
+      disableAudio: true,
+      boostAnimations: true,
       checkingEnv: false,
       envReport: null,
       avdConfig: null,
@@ -118,6 +178,16 @@ export const useEmulatorStore = create<EmulatorStore>()(
       },
       logs: [],
       errorBanner: null,
+
+      screenFrame: null,
+      screenStreaming: false,
+      screenPausedByUser: false,
+      screenFps: 8,
+      screenMaxWidth: 540,
+      screenQuality: 72,
+      screenLandscape: false,
+      lastScreenshotPath: null,
+      installingApk: false,
 
       setMode: (mode) => {
         set({ mode, errorBanner: null });
@@ -148,10 +218,12 @@ export const useEmulatorStore = create<EmulatorStore>()(
             target: remoteTarget,
             customAdb: customAdbPath,
           });
-          set({ vmState: state });
+          get().applyVmState(state);
         } catch (err) {
           set({ errorBanner: String(err) });
-          get().appendLog('stderr', String(err));
+          if (!isTauriRuntime()) {
+            get().appendLog('stderr', String(err));
+          }
         }
       },
 
@@ -159,7 +231,7 @@ export const useEmulatorStore = create<EmulatorStore>()(
         set({ errorBanner: null });
         try {
           const state = await apiDisconnectRemoteAdb();
-          set({ vmState: state });
+          get().applyVmState(state);
         } catch (err) {
           set({ errorBanner: String(err) });
         }
@@ -167,9 +239,17 @@ export const useEmulatorStore = create<EmulatorStore>()(
 
       setCustomSdkPath: (path) => set({ customSdkPath: path }),
 
+      setSelectedApiLevel: (level) => {
+        set({ selectedApiLevel: level });
+        void get().refreshInstalledOs();
+      },
+
       refreshInstalledOs: async () => {
         try {
-          const status = await apiGetInstalledOs(get().customSdkPath);
+          const status = await apiGetInstalledOs(
+            get().customSdkPath,
+            get().selectedApiLevel
+          );
           set({ installedOs: status });
         } catch (err) {
           get().appendLog('stderr', String(err));
@@ -183,7 +263,11 @@ export const useEmulatorStore = create<EmulatorStore>()(
             mode === 'platform_tools'
               ? get().customAdbPath || get().customSdkPath
               : get().customSdkPath;
-          await apiInstallAndroidOs({ mode, customSdk: targetSdk });
+          await apiInstallAndroidOs({
+            mode,
+            apiLevel: get().selectedApiLevel,
+            customSdk: targetSdk,
+          });
         } catch (err) {
           set({ errorBanner: String(err) });
           get().appendLog('stderr', String(err));
@@ -204,11 +288,12 @@ export const useEmulatorStore = create<EmulatorStore>()(
           const cfg = await apiCreateAvd({
             avdName,
             imageMode,
+            apiLevel: get().selectedApiLevel,
             customSdk: get().customSdkPath,
           });
           get().appendLog(
             'system',
-            `Đã tạo AVD "${cfg.avdName}" (${imageMode}) không cần avdmanager/JDK.`
+            `Đã tạo AVD "${cfg.avdName}" (API ${get().selectedApiLevel} · ${imageMode}) không cần avdmanager/JDK.`
           );
           await get().refreshEnvironment();
           set({ selectedAvd: cfg.avdName, avdConfig: cfg });
@@ -242,6 +327,9 @@ export const useEmulatorStore = create<EmulatorStore>()(
 
       setColdBoot: (val) => set({ coldBoot: val }),
       setPort: (port) => set({ port }),
+      setHeadless: (val) => set({ headless: val }),
+      setDisableAudio: (val) => set({ disableAudio: val }),
+      setBoostAnimations: (val) => set({ boostAnimations: val }),
 
       refreshEnvironment: async () => {
         set({ checkingEnv: true, errorBanner: null });
@@ -299,7 +387,16 @@ export const useEmulatorStore = create<EmulatorStore>()(
       },
 
       startVm: async () => {
-        const { selectedAvd, customSdkPath, avdConfig, coldBoot, port } = get();
+        const {
+          selectedAvd,
+          customSdkPath,
+          avdConfig,
+          coldBoot,
+          port,
+          headless,
+          disableAudio,
+          boostAnimations,
+        } = get();
         if (!selectedAvd) {
           set({ errorBanner: 'Chưa có máy ảo (AVD). Hãy chạy scripts/setup-android-sdk.ps1 trước.' });
           return;
@@ -315,11 +412,16 @@ export const useEmulatorStore = create<EmulatorStore>()(
             gpuMode: avdConfig?.gpuMode ?? 'auto',
             coldBoot,
             port,
+            headless,
+            disableAudio,
+            boostAnimations,
           });
-          set({ vmState: state });
+          get().applyVmState(state);
         } catch (err) {
           set({ errorBanner: String(err) });
-          get().appendLog('stderr', String(err));
+          if (!isTauriRuntime()) {
+            get().appendLog('stderr', String(err));
+          }
         }
       },
 
@@ -327,7 +429,7 @@ export const useEmulatorStore = create<EmulatorStore>()(
         set({ errorBanner: null });
         try {
           const state = await apiStopVm();
-          set({ vmState: state });
+          get().applyVmState(state);
         } catch (err) {
           set({ errorBanner: String(err) });
         }
@@ -339,7 +441,37 @@ export const useEmulatorStore = create<EmulatorStore>()(
         await get().startVm();
       },
 
-      applyVmState: (payload) => set({ vmState: payload }),
+      applyVmState: (payload) => {
+        const prevStatus = get().vmState.status;
+        if (
+          payload.status === 'stopped' ||
+          payload.status === 'error' ||
+          payload.status === 'stopping'
+        ) {
+          set({
+            vmState: payload,
+            screenStreaming: false,
+            screenFrame: null,
+            screenPausedByUser: false,
+          });
+          return;
+        }
+        set({ vmState: payload });
+        const canAutoStream =
+          payload.mode === 'remote' ||
+          get().mode === 'remote' ||
+          get().headless === true;
+        if (
+          prevStatus !== 'online' &&
+          payload.status === 'online' &&
+          isTauriRuntime() &&
+          canAutoStream &&
+          !document.hidden &&
+          !get().screenPausedByUser
+        ) {
+          void get().startScreenStream({ isAuto: true });
+        }
+      },
 
       appendLog: (stream, line) =>
         set((state) => {
@@ -354,6 +486,149 @@ export const useEmulatorStore = create<EmulatorStore>()(
         }),
 
       clearLogs: () => set({ logs: [] }),
+
+      startScreenStream: async (opts) => {
+        const targetFps = opts?.fps ?? get().screenFps;
+        const targetMaxWidth = opts?.maxWidth ?? get().screenMaxWidth;
+        const targetQuality = opts?.quality ?? get().screenQuality;
+        set({
+          screenFps: targetFps,
+          screenMaxWidth: targetMaxWidth,
+          screenQuality: targetQuality,
+          ...(opts?.isAuto ? {} : { screenPausedByUser: false }),
+          errorBanner: null,
+        });
+        if (!isTauriRuntime()) {
+          set({ screenStreaming: false });
+          return;
+        }
+        try {
+          await apiStartScreenStream({
+            fps: targetFps,
+            maxWidth: targetMaxWidth,
+            quality: targetQuality,
+          });
+          set({ screenStreaming: true });
+        } catch (err) {
+          set({ screenStreaming: false, errorBanner: String(err) });
+        }
+      },
+
+      stopScreenStream: async (opts) => {
+        set({
+          screenStreaming: false,
+          ...(opts?.isAuto ? {} : { screenPausedByUser: true }),
+        });
+        if (!isTauriRuntime()) return;
+        try {
+          await apiStopScreenStream();
+        } catch (err) {
+          set({ errorBanner: String(err) });
+        }
+      },
+
+      setScreenStreamOptions: async (opts) => {
+        const nextFps = opts.fps ?? get().screenFps;
+        const nextMaxWidth = opts.maxWidth ?? get().screenMaxWidth;
+        const nextQuality = opts.quality ?? get().screenQuality;
+        set({
+          screenFps: nextFps,
+          screenMaxWidth: nextMaxWidth,
+          screenQuality: nextQuality,
+        });
+        if (get().screenStreaming && get().vmState.status === 'online') {
+          await get().startScreenStream({
+            fps: nextFps,
+            maxWidth: nextMaxWidth,
+            quality: nextQuality,
+            isAuto: true,
+          });
+        }
+      },
+
+      tapScreen: async (x, y) => {
+        if (!isTauriRuntime()) return;
+        try {
+          await apiSendTap(Math.round(x), Math.round(y));
+        } catch (err) {
+          set({ errorBanner: String(err) });
+        }
+      },
+
+      swipeScreen: async (x1, y1, x2, y2, durationMs) => {
+        if (!isTauriRuntime()) return;
+        try {
+          await apiSendSwipe({
+            x1: Math.round(x1),
+            y1: Math.round(y1),
+            x2: Math.round(x2),
+            y2: Math.round(y2),
+            durationMs: Math.round(durationMs),
+          });
+        } catch (err) {
+          set({ errorBanner: String(err) });
+        }
+      },
+
+      sendKey: async (keycode) => {
+        if (!isTauriRuntime()) return;
+        try {
+          await apiSendKeyevent(keycode);
+        } catch (err) {
+          set({ errorBanner: String(err) });
+        }
+      },
+
+      sendText: async (text) => {
+        if (!text || !isTauriRuntime()) return;
+        try {
+          await apiSendText(text);
+        } catch (err) {
+          set({ errorBanner: String(err) });
+        }
+      },
+
+      toggleRotation: async () => {
+        const next = !get().screenLandscape;
+        set({ screenLandscape: next });
+        if (!isTauriRuntime()) return;
+        try {
+          await apiSetScreenRotation(next);
+        } catch (err) {
+          set({ screenLandscape: !next, errorBanner: String(err) });
+        }
+      },
+
+      captureScreenshot: async () => {
+        set({ errorBanner: null });
+        try {
+          const savedPath = await apiCaptureScreenshot();
+          set({ lastScreenshotPath: savedPath });
+          get().appendLog('system', `Đã chụp màn hình: ${savedPath}`);
+          return savedPath;
+        } catch (err) {
+          set({ errorBanner: String(err) });
+          return null;
+        }
+      },
+
+      installApk: async (apkPath) => {
+        const trimmed = apkPath.trim();
+        if (!trimmed) return null;
+        set({ installingApk: true, errorBanner: null });
+        try {
+          const msg = await apiInstallApk(trimmed);
+          set({ installingApk: false });
+          get().appendLog('system', msg || `Đã cài APK: ${trimmed}`);
+          return msg;
+        } catch (err) {
+          set({ installingApk: false, errorBanner: String(err) });
+          return null;
+        }
+      },
+
+      applyScreenFrame: (payload) =>
+        set({ screenFrame: payload, screenStreaming: true }),
     }),
     {
       name: 'android-emu-studio-phase1',
@@ -362,9 +637,13 @@ export const useEmulatorStore = create<EmulatorStore>()(
         customAdbPath: s.customAdbPath,
         remoteTarget: s.remoteTarget,
         customSdkPath: s.customSdkPath,
+        selectedApiLevel: s.selectedApiLevel,
         selectedAvd: s.selectedAvd,
         coldBoot: s.coldBoot,
         port: s.port,
+        headless: s.headless,
+        disableAudio: s.disableAudio,
+        boostAnimations: s.boostAnimations,
       }),
     }
   )

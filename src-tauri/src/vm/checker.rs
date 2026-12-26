@@ -283,7 +283,7 @@ fn query_windows_hardware() -> (Option<bool>, u64, u64) {
 $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
 $cs = Get-CimInstance Win32_ComputerSystem
 $os = Get-CimInstance Win32_OperatingSystem
-$vtx = if ($null -eq $cpu.VirtualizationFirmwareEnabled) { "unknown" } elseif ($cpu.VirtualizationFirmwareEnabled) { "true" } else { "false" }
+$vtx = if ($cs.HypervisorPresent -eq $true -or $cpu.VirtualizationFirmwareEnabled -eq $true) { "true" } elseif ($cpu.VirtualizationFirmwareEnabled -eq $false) { "false" } else { "unknown" }
 $tot = [math]::Round($cs.TotalPhysicalMemory / 1MB)
 $free = [math]::Round($os.FreePhysicalMemory / 1024)
 Write-Output "$vtx|$tot|$free"
@@ -387,6 +387,8 @@ pub fn inspect_environment(custom_sdk: Option<&str>) -> EnvironmentReport {
         None => Vec::new(),
     };
 
+    let virtualization_firmware = if accel_ready { Some(true) } else { vtx };
+
     EnvironmentReport {
         os_name: env::consts::OS.to_string(),
         sdk_path: sdk.map(|p| p.to_string_lossy().to_string()),
@@ -394,7 +396,7 @@ pub fn inspect_environment(custom_sdk: Option<&str>) -> EnvironmentReport {
         emulator_path: emulator.map(|p| p.to_string_lossy().to_string()),
         avdmanager_path: avdmanager.map(|p| p.to_string_lossy().to_string()),
         java_available: check_java(),
-        virtualization_firmware: vtx,
+        virtualization_firmware,
         accel_ready,
         accel_detail,
         total_ram_mb,
