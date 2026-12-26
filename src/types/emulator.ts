@@ -71,3 +71,38 @@ export interface VmLogEntry {
   stream: 'system' | 'stdout' | 'stderr';
   line: string;
 }
+
+export type OsImageMode =
+  | 'platform_tools'
+  | 'playstore'
+  | 'root'
+  | 'android_tv'
+  | 'google_tv';
+
+export interface InstalledOsStatus {
+  sdkPath: string;
+  platformTools: boolean;
+  emulator: boolean;
+  playstore: boolean;
+  root: boolean;
+  androidTv: boolean;
+  googleTv: boolean;
+}
+
+export interface SdkProgressPayload {
+  status:
+    | 'idle'
+    | 'checking'
+    | 'downloading'
+    | 'verifying'
+    | 'extracting'
+    | 'done'
+    | 'cancelled'
+    | 'error';
+  mode: OsImageMode | string;
+  title: string;
+  detail: string;
+  progress: number;
+  speedMbps: number | null;
+  sdkPath: string | null;
+}

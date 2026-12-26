@@ -1,14 +1,51 @@
 mod vm;
 
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use tauri::{AppHandle, Manager, RunEvent, State};
 use tokio::sync::Mutex;
-use vm::avd_config::{read_avd_config, write_avd_config, AvdConfig};
+use vm::avd_config::{create_avd_direct, read_avd_config, write_avd_config, AvdConfig};
 use vm::checker::{inspect_adb_client, inspect_environment, AdbClientReport, EnvironmentReport};
 use vm::process::{
     connect_remote_adb, disconnect_remote_adb, force_kill_tree_blocking, start_vm_headless,
     stop_vm_clean, SharedVmRuntime, VmRuntime, VmStatePayload,
 };
+use vm::sdk_installer::{
+    inspect_installed_os, start_sdk_install, InstalledOsStatus, InstallerState,
+    SharedInstallerState,
+};
+
+#[tauri::command]
+async fn get_installed_os(custom_sdk: Option<String>) -> Result<InstalledOsStatus, String> {
+    tokio::task::spawn_blocking(move || inspect_installed_os(custom_sdk.as_deref()))
+        .await
+        .map_err(|e| format!("Lỗi kiểm tra hệ điều hành đã cài: {}", e))
+}
+
+#[tauri::command]
+async fn install_android_os(
+    app: AppHandle,
+    installer: State<'_, SharedInstallerState>,
+    mode: String,
+    custom_sdk: Option<String>,
+) -> Result<(), String> {
+    start_sdk_install(app, installer.inner().clone(), mode, custom_sdk).await
+}
+
+#[tauri::command]
+fn cancel_android_os_install(installer: State<'_, SharedInstallerState>) -> Result<(), String> {
+    installer.cancel_requested.store(true, Ordering::SeqCst);
+    Ok(())
+}
+
+#[tauri::command]
+fn create_avd(
+    avd_name: String,
+    image_mode: String,
+    custom_sdk: Option<String>,
+) -> Result<AvdConfig, String> {
+    create_avd_direct(&avd_name, &image_mode, custom_sdk.as_deref())
+}
 
 #[tauri::command]
 async fn check_adb_client(custom_adb: Option<String>) -> Result<AdbClientReport, String> {
@@ -90,10 +127,16 @@ async fn stop_vm(
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let runtime: SharedVmRuntime = Arc::new(Mutex::new(VmRuntime::default()));
+    let installer: SharedInstallerState = Arc::new(InstallerState::default());
 
     let app = tauri::Builder::default()
         .manage(runtime)
+        .manage(installer)
         .invoke_handler(tauri::generate_handler![
+            get_installed_os,
+            install_android_os,
+            cancel_android_os_install,
+            create_avd,
             check_adb_client,
             connect_remote_adb_cmd,
             disconnect_remote_adb_cmd,

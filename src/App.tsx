@@ -9,6 +9,7 @@ import { useEmulatorStore } from './stores/useEmulatorStore';
 import {
   apiGetVmState,
   isTauriRuntime,
+  subscribeSdkProgress,
   subscribeVmEvents,
 } from './lib/tauriBridge';
 
@@ -17,7 +18,9 @@ export default function App() {
   const errorBanner = useEmulatorStore((s) => s.errorBanner);
   const refreshAdbClient = useEmulatorStore((s) => s.refreshAdbClient);
   const refreshEnvironment = useEmulatorStore((s) => s.refreshEnvironment);
+  const refreshInstalledOs = useEmulatorStore((s) => s.refreshInstalledOs);
   const applyVmState = useEmulatorStore((s) => s.applyVmState);
+  const applySdkProgress = useEmulatorStore((s) => s.applySdkProgress);
   const appendLog = useEmulatorStore((s) => s.appendLog);
 
   useEffect(() => {
@@ -27,13 +30,18 @@ export default function App() {
     } else {
       void refreshEnvironment();
     }
+    void refreshInstalledOs();
 
-    let cleanup: (() => void) | undefined;
+    let cleanupVm: (() => void) | undefined;
+    let cleanupSdk: (() => void) | undefined;
     void subscribeVmEvents(
       (state) => applyVmState(state),
       (log) => appendLog(log.stream, log.line)
     ).then((fn) => {
-      cleanup = fn;
+      cleanupVm = fn;
+    });
+    void subscribeSdkProgress((p) => applySdkProgress(p)).then((fn) => {
+      cleanupSdk = fn;
     });
 
     if (isTauriRuntime()) {
@@ -41,9 +49,17 @@ export default function App() {
     }
 
     return () => {
-      if (cleanup) cleanup();
+      if (cleanupVm) cleanupVm();
+      if (cleanupSdk) cleanupSdk();
     };
-  }, [appendLog, applyVmState, refreshAdbClient, refreshEnvironment]);
+  }, [
+    appendLog,
+    applySdkProgress,
+    applyVmState,
+    refreshAdbClient,
+    refreshEnvironment,
+    refreshInstalledOs,
+  ]);
 
   return (
     <div className="flex h-full w-full flex-col overflow-hidden bg-[#09090b] text-zinc-100">

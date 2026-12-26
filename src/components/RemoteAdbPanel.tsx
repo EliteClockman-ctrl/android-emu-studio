@@ -1,4 +1,4 @@
-import { CheckCircle2, Info, RefreshCw, FolderSearch, PlugZap } from 'lucide-react';
+import { CheckCircle2, Info, RefreshCw, FolderSearch, PlugZap, Download, XCircle } from 'lucide-react';
 import { useEmulatorStore } from '../stores/useEmulatorStore';
 import { isTauriRuntime } from '../lib/tauriBridge';
 
@@ -8,13 +8,19 @@ export function RemoteAdbPanel() {
   const customAdbPath = useEmulatorStore((s) => s.customAdbPath);
   const remoteTarget = useEmulatorStore((s) => s.remoteTarget);
   const status = useEmulatorStore((s) => s.vmState.status);
+  const sdkProgress = useEmulatorStore((s) => s.sdkProgress);
 
   const setCustomAdbPath = useEmulatorStore((s) => s.setCustomAdbPath);
   const setRemoteTarget = useEmulatorStore((s) => s.setRemoteTarget);
   const refreshAdbClient = useEmulatorStore((s) => s.refreshAdbClient);
+  const installAndroidOs = useEmulatorStore((s) => s.installAndroidOs);
+  const cancelInstallAndroidOs = useEmulatorStore((s) => s.cancelInstallAndroidOs);
 
   const isActive = status !== 'stopped' && status !== 'error';
   const isBrowserPreview = !isTauriRuntime();
+  const isDownloadingAdb =
+    sdkProgress?.mode === 'platform_tools' &&
+    ['checking', 'downloading', 'verifying', 'extracting'].includes(sdkProgress.status);
 
   return (
     <>
@@ -57,29 +63,67 @@ export function RemoteAdbPanel() {
           </button>
         </div>
 
-        <div className="mt-3">
-          <div className="flex items-start gap-2.5 rounded-xl bg-white/[0.03] px-3 py-2.5 ring-1 ring-white/5">
-            {adbReport?.adbReady ? (
-              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
-            ) : (
-              <Info className="mt-0.5 h-4 w-4 shrink-0 text-sky-400" />
-            )}
-            <div className="min-w-0">
-              <p className="text-xs font-medium text-zinc-200">
-                {adbReport?.adbReady ? 'ADB Client sẵn sàng' : 'Trạng thái ADB Client'}
-              </p>
-              <p
-                className="truncate text-[11px] text-zinc-400"
-                title={adbReport?.adbPath ?? ''}
-              >
-                {adbReport?.adbReady
-                  ? `${adbReport.adbVersion ?? 'adb'} · ${adbReport.adbPath}`
-                  : isBrowserPreview
-                    ? 'Đang xem trước UI bằng trình duyệt (`npm run dev`). Chạy bản .exe Tauri để gọi adb.exe.'
-                    : 'Chưa dò thấy adb.exe. Giải nén platform-tools rời (~6 MB) vào D:\\platform-tools hoặc nhập đường dẫn ở trên.'}
-              </p>
+        <div className="mt-3 space-y-2">
+          <div className="flex items-start justify-between gap-2.5 rounded-xl bg-white/[0.03] px-3 py-2.5 ring-1 ring-white/5">
+            <div className="flex min-w-0 items-start gap-2.5">
+              {adbReport?.adbReady ? (
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
+              ) : (
+                <Info className="mt-0.5 h-4 w-4 shrink-0 text-sky-400" />
+              )}
+              <div className="min-w-0">
+                <p className="text-xs font-medium text-zinc-200">
+                  {adbReport?.adbReady ? 'ADB Client sẵn sàng' : 'Trạng thái ADB Client'}
+                </p>
+                <p
+                  className="truncate text-[11px] text-zinc-400"
+                  title={adbReport?.adbPath ?? ''}
+                >
+                  {adbReport?.adbReady
+                    ? `${adbReport.adbVersion ?? 'adb'} · ${adbReport.adbPath}`
+                    : isBrowserPreview
+                      ? 'Đang xem trước UI bằng trình duyệt (`npm run dev`). Chạy bản .exe Tauri để tải/gọi adb.exe.'
+                      : 'Chưa có adb.exe — bấm nút bên cạnh để tải thẳng từ Google (~6 MB).'}
+                </p>
+              </div>
             </div>
+            {!adbReport?.adbReady && !isDownloadingAdb && (
+              <button
+                type="button"
+                onClick={() => void installAndroidOs('platform_tools')}
+                className="flex shrink-0 items-center gap-1 rounded-lg bg-sky-500/20 px-2.5 py-1.5 text-[11px] font-medium text-sky-300 ring-1 ring-sky-500/30 hover:bg-sky-500/30"
+              >
+                <Download className="h-3 w-3" />
+                Tải ADB (~6 MB)
+              </button>
+            )}
+            {isDownloadingAdb && (
+              <button
+                type="button"
+                onClick={() => void cancelInstallAndroidOs()}
+                className="flex shrink-0 items-center gap-1 rounded-lg bg-rose-500/20 px-2.5 py-1.5 text-[11px] font-medium text-rose-300 ring-1 ring-rose-500/30 hover:bg-rose-500/30"
+              >
+                <XCircle className="h-3 w-3" />
+                Hủy
+              </button>
+            )}
           </div>
+
+          {isDownloadingAdb && sdkProgress && (
+            <div className="rounded-xl bg-black/40 px-3 py-2 ring-1 ring-white/10">
+              <div className="mb-1 flex justify-between text-[11px] text-zinc-300">
+                <span>{sdkProgress.title}</span>
+                <span>{Math.round(sdkProgress.progress * 100)}%</span>
+              </div>
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/10">
+                <div
+                  className="h-full rounded-full bg-sky-400 transition-all"
+                  style={{ width: `${Math.round(sdkProgress.progress * 100)}%` }}
+                />
+              </div>
+              <p className="mt-1 truncate text-[10px] text-zinc-400">{sdkProgress.detail}</p>
+            </div>
+          )}
         </div>
       </section>
 

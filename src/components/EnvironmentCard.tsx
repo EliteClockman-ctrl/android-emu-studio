@@ -1,5 +1,24 @@
-import { CheckCircle2, AlertTriangle, RefreshCw, FolderSearch } from 'lucide-react';
+import { useState } from 'react';
+import {
+  CheckCircle2,
+  AlertTriangle,
+  RefreshCw,
+  FolderSearch,
+  Download,
+  XCircle,
+  Plus,
+} from 'lucide-react';
 import { useEmulatorStore } from '../stores/useEmulatorStore';
+import type { OsImageMode } from '../types/emulator';
+
+type ImageChoice = Exclude<OsImageMode, 'platform_tools'>;
+
+const OS_IMAGE_OPTIONS: { value: ImageChoice; label: string }[] = [
+  { value: 'playstore', label: 'Android 14 + CH Play' },
+  { value: 'root', label: 'Android 14 Root (google_apis)' },
+  { value: 'android_tv', label: 'Android TV 14' },
+  { value: 'google_tv', label: 'Google TV 14' },
+];
 
 function CheckRow({
   label,
@@ -30,11 +49,29 @@ function CheckRow({
 }
 
 export function EnvironmentCard() {
+  const [imageMode, setImageMode] = useState<ImageChoice>('playstore');
   const envReport = useEmulatorStore((s) => s.envReport);
   const checkingEnv = useEmulatorStore((s) => s.checkingEnv);
   const customSdkPath = useEmulatorStore((s) => s.customSdkPath);
+  const installedOs = useEmulatorStore((s) => s.installedOs);
+  const sdkProgress = useEmulatorStore((s) => s.sdkProgress);
   const setCustomSdkPath = useEmulatorStore((s) => s.setCustomSdkPath);
   const refreshEnvironment = useEmulatorStore((s) => s.refreshEnvironment);
+  const installAndroidOs = useEmulatorStore((s) => s.installAndroidOs);
+  const cancelInstallAndroidOs = useEmulatorStore((s) => s.cancelInstallAndroidOs);
+  const createAvd = useEmulatorStore((s) => s.createAvd);
+
+  const isInstalling = Boolean(
+    sdkProgress &&
+      ['checking', 'downloading', 'verifying', 'extracting'].includes(sdkProgress.status)
+  );
+  const selectedOsInstalled = Boolean(
+    installedOs &&
+      ((imageMode === 'playstore' && installedOs.playstore) ||
+        (imageMode === 'root' && installedOs.root) ||
+        (imageMode === 'android_tv' && installedOs.androidTv) ||
+        (imageMode === 'google_tv' && installedOs.googleTv))
+  );
 
   return (
     <section className="rounded-2xl bg-[#111115] p-4 ring-1 ring-white/10">
@@ -106,6 +143,89 @@ export function EnvironmentCard() {
           />
         </div>
       )}
+
+      {/* Compact OS Downloader (zero JDK / sdkmanager) */}
+      <div className="mt-3 rounded-xl bg-black/35 p-3 ring-1 ring-white/10">
+        <p className="mb-2 text-[11px] font-medium text-zinc-200">
+          Tải Hệ điều hành Android 14 trực tiếp từ Google (Không cần JDK)
+        </p>
+        <div className="flex gap-2">
+          <select
+            disabled={isInstalling}
+            value={imageMode}
+            onChange={(e) => setImageMode(e.target.value as ImageChoice)}
+            className="min-w-0 flex-1 rounded-lg bg-black/60 px-2.5 py-1.5 text-xs text-zinc-100 ring-1 ring-white/10 focus:outline-none focus:ring-emerald-500/60 disabled:opacity-50"
+          >
+            {OS_IMAGE_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+
+          {isInstalling ? (
+            <button
+              type="button"
+              onClick={() => void cancelInstallAndroidOs()}
+              className="flex shrink-0 items-center gap-1 rounded-lg bg-rose-500/20 px-3 py-1.5 text-xs font-medium text-rose-300 ring-1 ring-rose-500/30 hover:bg-rose-500/30"
+            >
+              <XCircle className="h-3.5 w-3.5" />
+              Hủy
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => void installAndroidOs(imageMode)}
+              className="flex shrink-0 items-center gap-1 rounded-lg bg-emerald-500/20 px-3 py-1.5 text-xs font-medium text-emerald-300 ring-1 ring-emerald-500/30 hover:bg-emerald-500/30"
+            >
+              <Download className="h-3.5 w-3.5" />
+              {selectedOsInstalled ? 'Kiểm tra / Tải lại' : 'Tải & Cài OS'}
+            </button>
+          )}
+        </div>
+
+        {selectedOsInstalled && !isInstalling && (
+          <div className="mt-2 flex items-center justify-between gap-2 text-[11px] text-emerald-300">
+            <span>Đã có ảnh {OS_IMAGE_OPTIONS.find((o) => o.value === imageMode)?.label}</span>
+            <button
+              type="button"
+              onClick={() =>
+                void createAvd(`AES_${imageMode}_${(envReport?.avds.length ?? 0) + 1}`, imageMode)
+              }
+              className="flex items-center gap-1 rounded-lg bg-white/10 px-2.5 py-1 text-[11px] font-medium text-zinc-100 hover:bg-white/15"
+            >
+              <Plus className="h-3 w-3" />
+              Tạo AVD
+            </button>
+          </div>
+        )}
+
+        {sdkProgress && sdkProgress.status !== 'idle' && (
+          <div className="mt-2.5 space-y-1">
+            <div className="flex items-center justify-between text-[11px] text-zinc-300">
+              <span className="truncate pr-2">{sdkProgress.title}</span>
+              <span className="shrink-0 font-mono">
+                {Math.round(sdkProgress.progress * 100)}%
+              </span>
+            </div>
+            <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/10">
+              <div
+                className={`h-full rounded-full transition-all ${
+                  sdkProgress.status === 'error'
+                    ? 'bg-rose-400'
+                    : sdkProgress.status === 'done'
+                      ? 'bg-emerald-400'
+                      : 'bg-sky-400'
+                }`}
+                style={{ width: `${Math.round(sdkProgress.progress * 100)}%` }}
+              />
+            </div>
+            <p className="truncate text-[10px] text-zinc-400" title={sdkProgress.detail}>
+              {sdkProgress.detail}
+            </p>
+          </div>
+        )}
+      </div>
     </section>
   );
 }

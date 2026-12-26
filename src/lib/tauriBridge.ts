@@ -6,6 +6,9 @@ import type {
   AdbClientReport,
   AvdConfig,
   EnvironmentReport,
+  InstalledOsStatus,
+  OsImageMode,
+  SdkProgressPayload,
   VmStatePayload,
 } from '../types/emulator';
 
@@ -124,6 +127,70 @@ export async function apiStartVm(params: {
 
 export async function apiStopVm(): Promise<VmStatePayload> {
   return invoke<VmStatePayload>('stop_vm');
+}
+
+export async function apiGetInstalledOs(
+  customSdk?: string
+): Promise<InstalledOsStatus> {
+  if (!isTauriRuntime()) {
+    return {
+      sdkPath: 'D:\\Android\\Sdk',
+      platformTools: false,
+      emulator: false,
+      playstore: false,
+      root: false,
+      androidTv: false,
+      googleTv: false,
+    };
+  }
+  return invoke<InstalledOsStatus>('get_installed_os', {
+    customSdk: customSdk?.trim() ? customSdk.trim() : null,
+  });
+}
+
+export async function apiInstallAndroidOs(params: {
+  mode: OsImageMode;
+  customSdk?: string;
+}): Promise<void> {
+  if (!isTauriRuntime()) {
+    throw new Error(
+      'Đang chạy preview trình duyệt (`npm run dev`). Hãy mở app Tauri desktop (.exe) để tải hệ điều hành Android 14.'
+    );
+  }
+  return invoke<void>('install_android_os', {
+    mode: params.mode,
+    customSdk: params.customSdk?.trim() ? params.customSdk.trim() : null,
+  });
+}
+
+export async function apiCancelAndroidOsInstall(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  return invoke<void>('cancel_android_os_install');
+}
+
+export async function apiCreateAvd(params: {
+  avdName: string;
+  imageMode: Exclude<OsImageMode, 'platform_tools'>;
+  customSdk?: string;
+}): Promise<AvdConfig> {
+  if (!isTauriRuntime()) {
+    throw new Error('Hãy mở app Tauri desktop (.exe) để tạo máy ảo AVD.');
+  }
+  return invoke<AvdConfig>('create_avd', {
+    avdName: params.avdName,
+    imageMode: params.imageMode,
+    customSdk: params.customSdk?.trim() ? params.customSdk.trim() : null,
+  });
+}
+
+export async function subscribeSdkProgress(
+  onProgress: (payload: SdkProgressPayload) => void
+): Promise<() => void> {
+  if (!isTauriRuntime()) return () => {};
+  const unlisten = await listen<SdkProgressPayload>('sdk-progress', (e) =>
+    onProgress(e.payload)
+  );
+  return () => unlisten();
 }
 
 export async function subscribeVmEvents(

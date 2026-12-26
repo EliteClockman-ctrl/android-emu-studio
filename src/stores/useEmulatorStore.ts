@@ -5,15 +5,22 @@ import type {
   AppMode,
   AvdConfig,
   EnvironmentReport,
+  InstalledOsStatus,
+  OsImageMode,
+  SdkProgressPayload,
   VmLogEntry,
   VmStatePayload,
 } from '../types/emulator';
 import {
+  apiCancelAndroidOsInstall,
   apiCheckAdbClient,
   apiCheckEnvironment,
   apiConnectRemoteAdb,
+  apiCreateAvd,
   apiDisconnectRemoteAdb,
   apiGetAvdConfig,
+  apiGetInstalledOs,
+  apiInstallAndroidOs,
   apiSaveAvdConfig,
   apiStartVm,
   apiStopVm,
@@ -38,6 +45,8 @@ interface EmulatorStore {
   adbReport: AdbClientReport | null;
 
   customSdkPath: string;
+  installedOs: InstalledOsStatus | null;
+  sdkProgress: SdkProgressPayload | null;
   selectedAvd: string;
   coldBoot: boolean;
   port: number;
@@ -57,6 +66,14 @@ interface EmulatorStore {
   disconnectRemote: () => Promise<void>;
 
   setCustomSdkPath: (path: string) => void;
+  refreshInstalledOs: () => Promise<void>;
+  installAndroidOs: (mode: OsImageMode) => Promise<void>;
+  cancelInstallAndroidOs: () => Promise<void>;
+  createAvd: (
+    avdName: string,
+    imageMode: Exclude<OsImageMode, 'platform_tools'>
+  ) => Promise<void>;
+  applySdkProgress: (payload: SdkProgressPayload) => void;
   setColdBoot: (val: boolean) => void;
   setPort: (port: number) => void;
   refreshEnvironment: () => Promise<void>;
@@ -81,6 +98,8 @@ export const useEmulatorStore = create<EmulatorStore>()(
       adbReport: null,
 
       customSdkPath: '',
+      installedOs: null,
+      sdkProgress: null,
       selectedAvd: '',
       coldBoot: false,
       port: 5554,
@@ -147,6 +166,80 @@ export const useEmulatorStore = create<EmulatorStore>()(
       },
 
       setCustomSdkPath: (path) => set({ customSdkPath: path }),
+
+      refreshInstalledOs: async () => {
+        try {
+          const status = await apiGetInstalledOs(get().customSdkPath);
+          set({ installedOs: status });
+        } catch (err) {
+          get().appendLog('stderr', String(err));
+        }
+      },
+
+      installAndroidOs: async (mode) => {
+        set({ errorBanner: null });
+        try {
+          const targetSdk =
+            mode === 'platform_tools'
+              ? get().customAdbPath || get().customSdkPath
+              : get().customSdkPath;
+          await apiInstallAndroidOs({ mode, customSdk: targetSdk });
+        } catch (err) {
+          set({ errorBanner: String(err) });
+          get().appendLog('stderr', String(err));
+        }
+      },
+
+      cancelInstallAndroidOs: async () => {
+        try {
+          await apiCancelAndroidOsInstall();
+        } catch (err) {
+          get().appendLog('stderr', String(err));
+        }
+      },
+
+      createAvd: async (avdName, imageMode) => {
+        set({ errorBanner: null });
+        try {
+          const cfg = await apiCreateAvd({
+            avdName,
+            imageMode,
+            customSdk: get().customSdkPath,
+          });
+          get().appendLog(
+            'system',
+            `Đã tạo AVD "${cfg.avdName}" (${imageMode}) không cần avdmanager/JDK.`
+          );
+          await get().refreshEnvironment();
+          set({ selectedAvd: cfg.avdName, avdConfig: cfg });
+        } catch (err) {
+          set({ errorBanner: String(err) });
+          get().appendLog('stderr', String(err));
+        }
+      },
+
+      applySdkProgress: (payload) => {
+        set({ sdkProgress: payload });
+        if (payload.status === 'done') {
+          if (payload.sdkPath && !get().customSdkPath) {
+            set({ customSdkPath: payload.sdkPath });
+          }
+          if (payload.mode === 'platform_tools' && payload.sdkPath && !get().customAdbPath) {
+            set({ customAdbPath: payload.sdkPath });
+          }
+          get().appendLog('system', `${payload.title} — ${payload.detail}`);
+          void get().refreshInstalledOs();
+          if (payload.mode === 'platform_tools') {
+            void get().refreshAdbClient();
+          } else {
+            void get().refreshEnvironment();
+          }
+        } else if (payload.status === 'error') {
+          set({ errorBanner: payload.detail });
+          get().appendLog('stderr', payload.detail);
+        }
+      },
+
       setColdBoot: (val) => set({ coldBoot: val }),
       setPort: (port) => set({ port }),
 
